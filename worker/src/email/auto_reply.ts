@@ -32,8 +32,8 @@ export const auto_reply = async (message: ForwardableEmailMessage, env: Bindings
                 // @ts-ignore
                 await message.reply(replyMessage);
             }
-        } catch (error) {
-            console.log("reply email error", error);
+        } catch {
+            console.error("Failed to send auto reply");
         }
     }
 }
