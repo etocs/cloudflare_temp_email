@@ -23,7 +23,7 @@ class WebhookSettings {
 }
 
 
-async function getWebhookSettings(c: Context<HonoCustomType>): Promise<Response> {
+async function webhookAccessError(c: Context<HonoCustomType>): Promise<Response | undefined> {
     if (!c.env.KV) {
         return c.text("KV is not available", 400);
     }
@@ -32,9 +32,16 @@ async function getWebhookSettings(c: Context<HonoCustomType>): Promise<Response>
     }
     const { address } = c.get("jwtPayload")
     const adminSettings = await c.env.KV.get<AdminWebhookSettings>(CONSTANTS.WEBHOOK_KV_SETTINGS_KEY, "json");
-    if (!adminSettings?.allowList.includes(address)) {
+    if (!address || !Array.isArray(adminSettings?.allowList) || !adminSettings.allowList.includes(address)) {
         return c.text("Webhook settings is not allowed for this user", 403);
     }
+    return undefined;
+}
+
+async function getWebhookSettings(c: Context<HonoCustomType>): Promise<Response> {
+    const denied = await webhookAccessError(c);
+    if (denied) return denied;
+    const { address } = c.get("jwtPayload");
     const settings = await c.env.KV.get<WebhookSettings>(
         `${CONSTANTS.WEBHOOK_KV_USER_SETTINGS_KEY}:${address}`, "json"
     ) || new WebhookSettings();
@@ -43,11 +50,9 @@ async function getWebhookSettings(c: Context<HonoCustomType>): Promise<Response>
 
 
 async function saveWebhookSettings(c: Context<HonoCustomType>): Promise<Response> {
-    const { address } = c.get("jwtPayload")
-    const adminSettings = await c.env.KV.get<AdminWebhookSettings>(CONSTANTS.WEBHOOK_KV_SETTINGS_KEY, "json");
-    if (!adminSettings?.allowList.includes(address)) {
-        return c.text("Webhook settings is not allowed for this user", 403);
-    }
+    const denied = await webhookAccessError(c);
+    if (denied) return denied;
+    const { address } = c.get("jwtPayload");
     const settings = await c.req.json<WebhookSettings>();
     await c.env.KV.put(
         `${CONSTANTS.WEBHOOK_KV_USER_SETTINGS_KEY}:${address}`,
@@ -74,8 +79,7 @@ async function sendWebhook(settings: WebhookSettings, formatMap: WebhookMail): P
         body: body
     });
     if (!response.ok) {
-        console.log("send webhook error", response.status, response.statusText);
-        return { success: false, message: `send webhook error: ${response.status} ${response.statusText}` };
+        return { success: false, message: `send webhook error: ${response.status}` };
     }
     return { success: true }
 }
@@ -113,20 +117,23 @@ export async function trigerWebhook(
 }
 
 async function testWebhookSettings(c: Context<HonoCustomType>): Promise<Response> {
+    const denied = await webhookAccessError(c);
+    if (denied) return denied;
     const settings = await c.req.json<WebhookSettings>();
-    const { address } = c.get("jwtPayload");
-    // random raw email
-    const raw = await c.env.DB.prepare(
-        `SELECT raw FROM raw_mails WHERE address = ? ORDER BY RANDOM() LIMIT 1`
-    ).bind(address).first<string>("raw");
-    const parsedEmail = raw ? await PostalMime.parse(raw) : {} as any;
+    // Test a new destination without reading the inbox or sharing the user's address.
+    const from = "sender@example.invalid";
+    const to = "recipient@example.invalid";
+    const subject = "Webhook test";
+    const parsedText = "This is a synthetic message. No inbox content was used.";
+    const headers = [
+        { key: "from", value: from },
+        { key: "to", value: to },
+        { key: "subject", value: subject }
+    ];
     const res = await sendWebhook(settings, {
-        from: parsedEmail?.from?.address || "test@test.com",
-        to: address,
-        headers: JSON.stringify(parsedEmail?.headers || { "X-Test": "test" }),
-        subject: parsedEmail?.subject || "test subject",
-        raw: raw || "test raw email",
-        parsedText: parsedEmail?.text || parsedEmail?.html || "test parsed text"
+        from, to, subject, parsedText,
+        headers: JSON.stringify(headers),
+        raw: [`From: ${from}`, `To: ${to}`, `Subject: ${subject}`, "", parsedText].join("\r\n")
     });
     if (!res.success) {
         return c.text(res.message || "send webhook error", 400);

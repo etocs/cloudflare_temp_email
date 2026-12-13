@@ -9,7 +9,7 @@ import { trigerWebhook } from "../mails_api/webhook_settings";
 async function email(message: ForwardableEmailMessage, env: Bindings, ctx: ExecutionContext) {
     if (env.BLACK_LIST && env.BLACK_LIST.split(",").some(word => message.from.includes(word))) {
         message.setReject("Missing from address");
-        console.log(`Reject message from ${message.from} to ${message.to}`);
+        console.log("Rejected inbound message by block list");
         return;
     }
     const rawEmail = await new Response(message.raw).text();
@@ -21,8 +21,9 @@ async function email(message: ForwardableEmailMessage, env: Bindings, ctx: Execu
         message.from, message.to, rawEmail, message_id
     ).run();
     if (!success) {
-        message.setReject(`Failed save message to ${message.to}`);
-        console.log(`Failed save message from ${message.from} to ${message.to}`);
+        message.setReject("Failed to save message");
+        console.error("Failed to store inbound message");
+        return;
     }
 
     // send email to telegram
@@ -30,8 +31,8 @@ async function email(message: ForwardableEmailMessage, env: Bindings, ctx: Execu
         await sendMailToTelegram(
             { env: env } as Context<HonoCustomType>,
             message.to, rawEmail, message_id);
-    } catch (error) {
-        console.log("send mail to telegram error", error);
+    } catch {
+        console.error("Failed to notify Telegram");
     }
 
     // send webhook
@@ -40,8 +41,8 @@ async function email(message: ForwardableEmailMessage, env: Bindings, ctx: Execu
             { env: env } as Context<HonoCustomType>,
             message.to, rawEmail
         );
-    } catch (error) {
-        console.log("send webhook error", error);
+    } catch {
+        console.error("Failed to notify webhook");
     }
 
     // auto reply email
